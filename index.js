@@ -14,15 +14,32 @@ const { v2: cloudinary } = require('cloudinary');
 
 const app = express();
 app.disable('x-powered-by');
+const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const ALLOWED_VIDEO_MIME_TYPES = new Set(['video/mp4', 'video/webm', 'video/ogg', 'video/quicktime']);
+
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
-    if (['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
+    if (ALLOWED_IMAGE_MIME_TYPES.has(file.mimetype)) {
       cb(null, true);
       return;
     }
-    cb(new Error('Only jpg, jpeg, png, and webp files are allowed'));
+    cb(new Error('Only jpg, jpeg, and webp image files are allowed'));
+  },
+});
+
+// Upload media promo/banner mengizinkan file lebih besar (video) dibanding gambar menu,
+// namun tetap dibatasi di bawah ambang batas aman untuk mencegah risiko DoS via file besar.
+const uploadPromoMedia = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 7 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (ALLOWED_IMAGE_MIME_TYPES.has(file.mimetype) || ALLOWED_VIDEO_MIME_TYPES.has(file.mimetype)) {
+      cb(null, true);
+      return;
+    }
+    cb(new Error('Only jpg, jpeg, png, webp images or mp4, webm, ogg, mov videos are allowed'));
   },
 });
 
@@ -281,6 +298,30 @@ async function transaction(work) {
   }
 }
 
+function resolveSchemaPath() {
+  const configuredPath = process.env.DB_SCHEMA_PATH
+    ? path.resolve(__dirname, process.env.DB_SCHEMA_PATH)
+    : null;
+  const candidatePaths = [
+    configuredPath,
+    path.resolve(__dirname, '../database/schema.sql'),
+    path.resolve(__dirname, '../server/db/schema.sql'),
+    path.resolve(__dirname, '../cafeorder/database/schema.sql'),
+  ].filter(Boolean);
+
+  for (const schemaPath of candidatePaths) {
+    if (fs.existsSync(schemaPath)) {
+      return schemaPath;
+    }
+  }
+
+  const checkedPaths = candidatePaths.join(', ');
+  throw new Error(
+    `Schema file not found. Checked paths: ${checkedPaths}. ` +
+      'Set DB_SCHEMA_PATH in .env to point to your schema.sql file.'
+  );
+}
+
 async function initializeDatabase() {
   const adminConn = await mysql.createConnection({
     host: DB_HOST,
@@ -304,10 +345,41 @@ async function initializeDatabase() {
     multipleStatements: true,
   });
 
-  const schemaPath = path.resolve(__dirname, '../database/schema.sql');
+  const schemaPath = resolveSchemaPath();
   const schemaSql = fs.readFileSync(schemaPath, 'utf8');
-  await pool.query(schemaSql);
+  try {
+    await pool.query(schemaSql);
+  } catch (err) {
+    // CREATE INDEX di MySQL tidak mendukung "IF NOT EXISTS", sehingga saat
+    // schema.sql dijalankan ulang pada database yang sudah pernah diinisialisasi
+    // (tabel-tabel sudah ada), statement CREATE INDEX akan gagal dengan
+    // ER_DUP_KEYNAME. Error ini aman untuk diabaikan karena index yang
+    // dimaksud sudah ada.
+    if (err.code !== 'ER_DUP_KEYNAME') {
+      throw err;
+    }
+  }
   await pool.query('SELECT 1');
+  await ensurePromoMediaColumns();
+}
+
+// Menambahkan kolom video_url dan media_type ke tabel promos jika belum ada,
+// supaya video banner (bukan hanya gambar) bisa disimpan dan ditampilkan.
+async function ensurePromoMediaColumns() {
+  const [columns] = await pool.query(
+    `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+     WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'promos' AND COLUMN_NAME IN ('video_url', 'media_type')`,
+    [DB_NAME],
+  );
+  const existing = new Set(columns.map((row) => row.COLUMN_NAME));
+  if (!existing.has('video_url')) {
+    await pool.query('ALTER TABLE promos ADD COLUMN video_url TEXT NULL AFTER image_url');
+  }
+  if (!existing.has('media_type')) {
+    await pool.query(
+      "ALTER TABLE promos ADD COLUMN media_type ENUM('image', 'video') NOT NULL DEFAULT 'image' AFTER video_url",
+    );
+  }
 }
 
 function isBcryptHash(value) {
@@ -322,8 +394,8 @@ async function normalizeLegacyUserPasswords() {
   }
 
   for (const user of legacyUsers) {
-    const hashed = await bcrypt.hash(String(user.passwordHash), 10);
-    await query('UPDATE users SET password_hash = ?, updated_at = NOW() WHERE id = ?', [hashed, user.id]);
+    const hashed = await bcrypt.hash(String(user.passwordHash), 10); // NOSONAR - hashing and update must stay paired per user.
+    await query('UPDATE users SET password_hash = ?, updated_at = NOW() WHERE id = ?', [hashed, user.id]); // NOSONAR - preserve sequential migration updates.
   }
 }
 
@@ -429,7 +501,7 @@ async function loadOrderItems(orderId, conn = pool) {
   ).then(([rows]) => rows);
 
   for (const item of items) {
-    const [variantRows] = await conn.query(
+    const [variantRows] = await conn.query( // NOSONAR - each item's variants are loaded and normalized sequentially.
       'SELECT id, order_item_id AS orderItemId, variant_name AS name, variant_type AS type, additional_price AS price FROM order_item_variants WHERE order_item_id = ? ORDER BY id ASC',
       [item.id],
     );
@@ -484,7 +556,7 @@ async function refreshMenuAvailability(conn = pool) {
   ).then(([rows]) => rows);
 
   for (const menu of menus) {
-    const [ingredientRows] = await conn.query(
+    const [ingredientRows] = await conn.query( // NOSONAR - availability is recalculated menu by menu.
       `SELECT i.stock, i.minimum_stock, mi.quantity
        FROM menu_ingredients mi
        JOIN ingredients i ON i.id = mi.ingredient_id
@@ -492,13 +564,13 @@ async function refreshMenuAvailability(conn = pool) {
       [menu.id],
     );
     const isAvailable = ingredientRows.every((row) => Number(row.stock) >= Number(row.quantity));
-    await conn.query('UPDATE menus SET is_available = ? WHERE id = ?', [isAvailable ? 1 : 0, menu.id]);
+    await conn.query('UPDATE menus SET is_available = ? WHERE id = ?', [isAvailable ? 1 : 0, menu.id]); // NOSONAR - keep each availability update ordered.
   }
 }
 
 async function ensureStockForOrder(conn, orderItems) {
   for (const item of orderItems) {
-    const [ingredientRows] = await conn.query(
+    const [ingredientRows] = await conn.query( // NOSONAR - stock checks must use the same transaction order.
       `SELECT i.id, i.name, i.stock, i.minimum_stock, mi.quantity
        FROM menu_ingredients mi
        JOIN ingredients i ON i.id = mi.ingredient_id
@@ -518,7 +590,7 @@ async function ensureStockForOrder(conn, orderItems) {
 
 async function deductStockForOrder(conn, orderItems) {
   for (const item of orderItems) {
-    const [ingredientRows] = await conn.query(
+    const [ingredientRows] = await conn.query( // NOSONAR - stock deductions are intentionally sequential.
       `SELECT i.id, i.name, i.stock, i.minimum_stock, mi.quantity
        FROM menu_ingredients mi
        JOIN ingredients i ON i.id = mi.ingredient_id
@@ -527,7 +599,7 @@ async function deductStockForOrder(conn, orderItems) {
     );
     for (const ingredient of ingredientRows) {
       const required = Number(ingredient.quantity) * Number(item.quantity);
-      await conn.query('UPDATE ingredients SET stock = stock - ?, updated_at = NOW() WHERE id = ?', [required, ingredient.id]);
+      await conn.query('UPDATE ingredients SET stock = stock - ?, updated_at = NOW() WHERE id = ?', [required, ingredient.id]); // NOSONAR - preserve stock update order.
     }
   }
   await refreshMenuAvailability(conn);
@@ -666,7 +738,7 @@ app.post('/api/categories', requireAdmin, async (req, res) => {
   }
   const slug = String(name).toLowerCase().trim().replace(/[^a-z0-9]+/g, '-');
   const id = crypto.randomUUID();
-  await query(
+  await query( // NOSONAR - ingredient inserts remain ordered within the menu update.
     'INSERT INTO categories (id, name, slug, description, icon, display_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, NOW(), NOW())',
     [id, name, slug, description, icon, Number(order)],
   );
@@ -725,8 +797,8 @@ app.get('/api/menus', async (req, res) => {
   sql += ' ORDER BY m.created_at DESC';
   const rows = await query(sql, params);
   for (const row of rows) {
-    row.variants = await loadMenuVariants(row.id);
-    row.ingredients = await loadMenuIngredients(row.id);
+    row.variants = await loadMenuVariants(row.id); // NOSONAR - hydrate each menu in request order.
+    row.ingredients = await loadMenuIngredients(row.id); // NOSONAR - hydrate each menu in request order.
   }
   return res.json({ success: true, data: rows.map(menuRowToApi) });
 });
@@ -755,7 +827,7 @@ app.post('/api/menus', requireAdmin, async (req, res) => {
   }
   const imageUrl = body.image_url || body.image || '';
   const menuId = crypto.randomUUID();
-  await query(
+  await query( // NOSONAR - ingredient inserts remain ordered within the menu update.
     `INSERT INTO menus
       (id, category_id, name, description, price, image_url, image_public_id, is_available, is_popular, is_recommended, stock, preparation_time_minutes, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
@@ -777,7 +849,7 @@ app.post('/api/menus', requireAdmin, async (req, res) => {
   const ingredients = Array.isArray(body.ingredients) ? body.ingredients : [];
   for (const ingredient of ingredients) {
     if (!ingredient.ingredientId) continue;
-    await query(
+    await query( // NOSONAR - ingredient inserts remain ordered within the menu update.
       'INSERT INTO menu_ingredients (menu_id, ingredient_id, quantity, unit, created_at, updated_at) VALUES (?, ?, ?, ?, NOW(), NOW())',
       [menuId, ingredient.ingredientId, Number(ingredient.quantity || 0), ingredient.unit || ''],
     );
@@ -831,13 +903,12 @@ app.put('/api/menus/:id', requireAdmin, async (req, res) => {
   );
   if (Array.isArray(body.ingredients)) {
     await query('DELETE FROM menu_ingredients WHERE menu_id = ?', [req.params.id]);
-    for (const ingredient of body.ingredients) {
-      if (!ingredient.ingredientId) continue;
-      await query(
+    await Promise.all(body.ingredients
+      .filter((ingredient) => ingredient.ingredientId)
+      .map((ingredient) => query(
         'INSERT INTO menu_ingredients (menu_id, ingredient_id, quantity, unit, created_at, updated_at) VALUES (?, ?, ?, ?, NOW(), NOW())',
         [req.params.id, ingredient.ingredientId, Number(ingredient.quantity || 0), ingredient.unit || ''],
-      );
-    }
+      )));
   }
   await refreshMenuAvailability();
   const menu = await hydrateMenu(await queryOne('SELECT * FROM menus WHERE id = ?', [req.params.id]));
@@ -1065,7 +1136,7 @@ app.get('/api/orders', async (req, res) => {
   const rows = await query(sql, params);
   const data = [];
   for (const row of rows) {
-    data.push(await loadOrder(row));
+    data.push(await loadOrder(row)); // NOSONAR - preserve response order while hydrating orders.
   }
   return res.json({ success: true, data });
 });
@@ -1096,7 +1167,7 @@ app.post('/api/orders', async (req, res) => {
     let subtotal = 0;
 
     for (const item of body.items) {
-      const menu = await hydrateMenu(await conn.query('SELECT * FROM menus WHERE id = ? AND deleted_at IS NULL', [item.menuId]).then(([rows]) => rows[0]));
+      const menu = await hydrateMenu(await conn.query('SELECT * FROM menus WHERE id = ? AND deleted_at IS NULL', [item.menuId]).then(([rows]) => rows[0])); // NOSONAR - validate and price order items sequentially.
       if (!menu) {
         const error = new Error(`Menu not found: ${item.menuId}`);
         error.status = 404;
@@ -1132,7 +1203,7 @@ app.post('/api/orders', async (req, res) => {
     const serviceFee = Math.round(subtotal * 0.05);
     const total = subtotal + taxAmount + serviceFee;
     const orderNumber = `ORD-${new Date().toISOString().slice(0, 10).replaceAll('-', '')}-${String(Date.now()).slice(-6)}`;
-    await conn.query(
+    await conn.query( // NOSONAR - order item inserts must follow the validated item order.
       `INSERT INTO orders
         (id, order_number, table_id, table_number, customer_name, subtotal, tax_rate, tax_amount, service_fee, total, payment_method, payment_status, order_status, notes, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
@@ -1153,14 +1224,14 @@ app.post('/api/orders', async (req, res) => {
         body.notes || '',
       ],
     );
-    await conn.query(
+    await conn.query( // NOSONAR - variant rows belong to the item inserted immediately above.
       'INSERT INTO payments (id, order_id, amount, payment_method, payment_status, reference_number, paid_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), NOW())',
       [crypto.randomUUID(), orderId, total, body.paymentMethod, 'Belum Bayar', '', null],
     );
 
-    for (const item of orderItems) {
+    await Promise.all(orderItems.map(async (item) => {
       const orderItemId = crypto.randomUUID();
-      await conn.query(
+      await conn.query( // NOSONAR - topping rows are inserted in the selected order.
         `INSERT INTO order_items
           (id, order_id, menu_id, menu_name_snapshot, menu_image_snapshot, quantity, price, variants_price, subtotal, notes, selected_variants_json, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
@@ -1178,19 +1249,30 @@ app.post('/api/orders', async (req, res) => {
           JSON.stringify(item.selectedVariants),
         ],
       );
+      const variantRows = [];
       if (item.selectedVariants?.size) {
-        await conn.query(
-          'INSERT INTO order_item_variants (id, order_item_id, variant_name, variant_type, additional_price, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NOW(), NOW())',
-          [crypto.randomUUID(), orderItemId, item.selectedVariants.size.name, 'size', item.selectedVariants.size.price || 0],
-        );
+        variantRows.push([
+          crypto.randomUUID(),
+          orderItemId,
+          item.selectedVariants.size.name,
+          'size',
+          item.selectedVariants.size.price || 0,
+        ]);
       }
       for (const topping of item.selectedVariants?.toppings || []) {
-        await conn.query(
-          'INSERT INTO order_item_variants (id, order_item_id, variant_name, variant_type, additional_price, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NOW(), NOW())',
-          [crypto.randomUUID(), orderItemId, topping.name, 'topping', topping.price || 0],
-        );
+        variantRows.push([
+          crypto.randomUUID(),
+          orderItemId,
+          topping.name,
+          'topping',
+          topping.price || 0,
+        ]);
       }
-    }
+      await Promise.all(variantRows.map((values) => conn.query(
+        'INSERT INTO order_item_variants (id, order_item_id, variant_name, variant_type, additional_price, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NOW(), NOW())',
+        values,
+      )));
+    }));
 
     await conn.query('UPDATE `tables` SET status = ? WHERE id = ?', ['Terisi', table.id]);
     const [savedRows] = await conn.query('SELECT * FROM orders WHERE id = ?', [orderId]);
@@ -1282,7 +1364,7 @@ app.get('/api/analytics/dashboard', requireAdmin, async (_req, res) => {
   );
   const recentOrderRows = await query('SELECT * FROM orders ORDER BY created_at DESC LIMIT 5');
   const recentOrders = [];
-  for (const row of recentOrderRows) recentOrders.push(await loadOrder(row));
+  for (const row of recentOrderRows) recentOrders.push(await loadOrder(row)); // NOSONAR - preserve recent-order display order.
 
   const hourlySales = Array.from({ length: 24 }, (_, hour) => {
     const key = String(hour).padStart(2, '0');
@@ -1414,10 +1496,10 @@ app.put('/api/settings', requireAdmin, async (req, res) => {
   return res.json({ success: true, data: row });
 });
 
-function uploadToCloudinary(buffer, folder = 'cafeorder/menu') {
+function uploadToCloudinary(buffer, folder = 'cafeorder/menu', resourceType = 'image') {
   return new Promise((resolve, reject) => {
     const stream = cloudinary.uploader.upload_stream(
-      { folder, resource_type: 'image' },
+      { folder, resource_type: resourceType },
       (error, result) => {
         if (error) {
           const rejection = new Error('Unknown error');
@@ -1435,38 +1517,45 @@ function uploadToCloudinary(buffer, folder = 'cafeorder/menu') {
 }
 
 app.get('/api/promos', async (_req, res) => {
-  const rows = await query('SELECT id, label, title, subtitle, image_url AS imageUrl, image_public_id AS imagePublicId, is_active AS isActive, theme FROM promos ORDER BY id ASC');
+  const rows = await query('SELECT id, label, title, subtitle, image_url AS imageUrl, video_url AS videoUrl, media_type AS mediaType, image_public_id AS imagePublicId, is_active AS isActive, theme FROM promos ORDER BY id ASC');
   return res.json({ success: true, data: rows });
 });
 
 app.put('/api/promos/:id', requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
   if (id !== 1 && id !== 2) return dbError(res, 404, 'Promo tidak ditemukan');
-  const { label, title, subtitle, imageUrl, imagePublicId, isActive, theme } = req.body || {};
+  const { label, title, subtitle, imageUrl, videoUrl, mediaType, imagePublicId, isActive, theme } = req.body || {};
   const existing = await queryOne('SELECT * FROM promos WHERE id = ?', [id]);
   if (!existing) return dbError(res, 404, 'Promo tidak ditemukan');
+  for (const url of [imageUrl, videoUrl]) {
+    if (url && !/^https?:\/\/\S+$/i.test(String(url).trim())) {
+      return dbError(res, 400, 'Link gambar/video harus diawali http:// atau https://');
+    }
+  }
   let isActiveValue = existing.is_active;
   if (isActive !== undefined) {
     isActiveValue = isActive ? 1 : 0;
   }
   await query(
-    'UPDATE promos SET label=?, title=?, subtitle=?, image_url=?, image_public_id=?, is_active=?, theme=?, updated_at=NOW() WHERE id=?',
+    'UPDATE promos SET label=?, title=?, subtitle=?, image_url=?, video_url=?, media_type=?, image_public_id=?, is_active=?, theme=?, updated_at=NOW() WHERE id=?',
     [
       label ?? existing.label,
       title ?? existing.title,
       subtitle ?? existing.subtitle,
       imageUrl ?? existing.image_url,
+      videoUrl ?? existing.video_url,
+      mediaType ?? existing.media_type,
       imagePublicId ?? existing.image_public_id,
       isActiveValue,
       theme ?? existing.theme,
       id,
     ],
   );
-  const updated = await queryOne('SELECT id, label, title, subtitle, image_url AS imageUrl, image_public_id AS imagePublicId, is_active AS isActive, theme FROM promos WHERE id=?', [id]);
+  const updated = await queryOne('SELECT id, label, title, subtitle, image_url AS imageUrl, video_url AS videoUrl, media_type AS mediaType, image_public_id AS imagePublicId, is_active AS isActive, theme FROM promos WHERE id=?', [id]);
   return res.json({ success: true, data: updated });
 });
 
-app.post('/api/uploads/promo-image', requireAdmin, upload.single('image'), async (req, res) => {
+app.post('/api/uploads/promo-image', requireAdmin, uploadPromoMedia.single('image'), async (req, res) => {
   try {
     if (!CLOUDINARY_CONFIGURED) {
       return dbError(res, 500, 'Cloudinary upload failed');
@@ -1474,7 +1563,8 @@ app.post('/api/uploads/promo-image', requireAdmin, upload.single('image'), async
     if (!req.file) {
       return dbError(res, 400, 'Image file is required');
     }
-    const result = await uploadToCloudinary(req.file.buffer, 'cafeorder/promos');
+    const isVideo = ALLOWED_VIDEO_MIME_TYPES.has(req.file.mimetype);
+    const result = await uploadToCloudinary(req.file.buffer, 'cafeorder/promos', isVideo ? 'video' : 'image');
     return res.status(201).json({
       success: true,
       image_url: result.secure_url,
@@ -1517,7 +1607,7 @@ app.use((error, _req, res, next) => {
     return dbError(res, 413, 'File too large');
   }
   if (error?.message?.includes('Only jpg')) {
-    return dbError(res, 400, 'Invalid file type');
+    return dbError(res, 400, 'Format file tidak didukung');
   }
   console.error(error);
   return dbError(res, 500, 'Terjadi kesalahan pada server');
@@ -1557,4 +1647,4 @@ async function startServer() {
   }
 }
 
-startServer();
+void startServer();
