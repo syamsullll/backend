@@ -303,11 +303,12 @@ function resolveSchemaPath() {
     ? path.resolve(__dirname, process.env.DB_SCHEMA_PATH)
     : null;
   const candidatePaths = [
-    configuredPath,
-    path.resolve(__dirname, '../database/schema.sql'),
-    path.resolve(__dirname, '../server/db/schema.sql'),
-    path.resolve(__dirname, '../cafeorder/database/schema.sql'),
-  ].filter(Boolean);
+  configuredPath,
+  path.resolve(__dirname, 'schema.sql'),
+  path.resolve(__dirname, '../database/schema.sql'),
+  path.resolve(__dirname, '../server/db/schema.sql'),
+  path.resolve(__dirname, '../cafeorder/database/schema.sql'),
+].filter(Boolean);
 
   for (const schemaPath of candidatePaths) {
     if (fs.existsSync(schemaPath)) {
@@ -344,21 +345,19 @@ async function initializeDatabase() {
     queueLimit: 0,
     multipleStatements: true,
   });
+    const [tables] = await pool.query('SHOW TABLES');
 
-  const schemaPath = resolveSchemaPath();
-  const schemaSql = fs.readFileSync(schemaPath, 'utf8');
-  try {
+  if (tables.length === 0) {
+    const schemaPath = resolveSchemaPath();
+    const schemaSql = fs.readFileSync(schemaPath, 'utf8');
+
     await pool.query(schemaSql);
-  } catch (err) {
-    // CREATE INDEX di MySQL tidak mendukung "IF NOT EXISTS", sehingga saat
-    // schema.sql dijalankan ulang pada database yang sudah pernah diinisialisasi
-    // (tabel-tabel sudah ada), statement CREATE INDEX akan gagal dengan
-    // ER_DUP_KEYNAME. Error ini aman untuk diabaikan karena index yang
-    // dimaksud sudah ada.
-    if (err.code !== 'ER_DUP_KEYNAME') {
-      throw err;
-    }
+
+    console.log('Database initialized successfully');
+  } else {
+    console.log('Database already initialized, skipping schema import');
   }
+
   await pool.query('SELECT 1');
   await ensurePromoMediaColumns();
 }
