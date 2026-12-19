@@ -1619,9 +1619,9 @@ async function startServer() {
     await initializeDatabase();
     await normalizeLegacyUserPasswords();
     console.log('Database connected successfully');
-    const server = app.listen(PORT, () => {
-      console.log(`Server running on http://localhost:${PORT}`);
-    });
+    const server = app.listen(PORT, '0.0.0.0', () => {
+  console.log(`Server running on http://0.0.0.0:${PORT}`);
+});
     server.on('error', (error) => {
       if (error?.code === 'EADDRINUSE') {
         console.error(`Port ${PORT} sedang dipakai. Hentikan proses backend yang lama atau ubah PORT di backend/.env.`);
