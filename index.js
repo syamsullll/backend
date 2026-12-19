@@ -133,6 +133,7 @@ const allowedOrigins = new Set([
   'http://127.0.0.1:5174',
   'http://10.90.94.252:5173',
   'https://cafeorder-fa5dmgrbu-informatika9.vercel.app',
+  'https://cafeorderr.vercel.app',
 ]);
 
 app.use(cors({
