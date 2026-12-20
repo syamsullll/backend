@@ -676,6 +676,12 @@ app.post('/api/auth/login', async (req, res) => {
     [String(email).trim().toLowerCase()]
   );
 
+  // Pengecekan akun
+  console.log('Database aktif:', DB_NAME);
+  console.log('Akun ditemukan:', !!user);
+  console.log('ID akun:', user?.id);
+  console.log('Role akun:', user?.role);
+
   if (!user) {
     return dbError(res, 401, 'Email atau kata sandi salah');
   }
@@ -685,6 +691,9 @@ app.post('/api/auth/login', async (req, res) => {
     String(password),
     user.passwordHash
   );
+
+  // Pengecekan password
+  console.log('Password cocok:', ok);
 
   if (!ok) {
     return dbError(res, 401, 'Email atau kata sandi salah');
