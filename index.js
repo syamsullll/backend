@@ -391,14 +391,41 @@ function isBcryptHash(value) {
 async function normalizeLegacyUserPasswords() {
   const users = await query('SELECT id, password_hash AS passwordHash FROM users');
   const legacyUsers = users.filter((user) => !isBcryptHash(user.passwordHash));
+
   if (!legacyUsers.length) {
     return;
   }
 
   for (const user of legacyUsers) {
-    const hashed = await bcrypt.hash(String(user.passwordHash), 10); // NOSONAR - hashing and update must stay paired per user.
-    await query('UPDATE users SET password_hash = ?, updated_at = NOW() WHERE id = ?', [hashed, user.id]); // NOSONAR - preserve sequential migration updates.
+    const hashed = await bcrypt.hash(String(user.passwordHash), 10);
+    await query('UPDATE users SET password_hash = ?, updated_at = NOW() WHERE id = ?', [hashed, user.id]);
   }
+}
+
+// Reset password admin sementara
+async function resetAdminPassword() {
+  const newPassword = process.env.ADMIN_RESET_PASSWORD;
+
+  if (!newPassword) {
+    return;
+  }
+
+  const hashed = await bcrypt.hash(newPassword, 10);
+
+  await query(
+    'UPDATE users SET password_hash = ?, updated_at = NOW() WHERE id = ? AND role = ?',
+    [hashed, 'user-admin', 'admin']
+  );
+
+  const user = await queryOne(
+    'SELECT password_hash AS passwordHash FROM users WHERE id = ?',
+    ['user-admin']
+  );
+
+  console.log(
+    'Verifikasi password baru:',
+    user ? await bcrypt.compare(newPassword, user.passwordHash) : false
+  );
 }
 
 function mapSelectedVariants(payload) {
@@ -1659,19 +1686,27 @@ async function startServer() {
   try {
     await initializeDatabase();
     await normalizeLegacyUserPasswords();
+
+    // Reset password admin sementara
+    await resetAdminPassword();
+
     console.log('Database connected successfully');
+
     const server = app.listen(PORT, '0.0.0.0', () => {
-  console.log(`Server running on http://0.0.0.0:${PORT}`);
-});
+      console.log(`Server running on http://0.0.0.0:${PORT}`);
+    });
+
     server.on('error', (error) => {
       if (error?.code === 'EADDRINUSE') {
         console.error(`Port ${PORT} sedang dipakai. Hentikan proses backend yang lama atau ubah PORT di backend/.env.`);
         process.exit(1);
         return;
       }
+
       console.error('Server error:', error);
       process.exit(1);
     });
+
   } catch (error) {
     if (error?.code === 'ECONNREFUSED') {
       console.error(`MySQL server tidak aktif atau port salah di ${DB_HOST}:${DB_PORT}.`);
@@ -1684,6 +1719,7 @@ async function startServer() {
     } else {
       console.error('Database connection failed');
     }
+
     console.error(error);
     process.exit(1);
   }
