@@ -637,9 +637,15 @@ async function authenticateToken(req, res, next) {
 
 async function requireAdmin(req, res, next) {
   await authenticateToken(req, res, async () => {
+
+    console.log('Database aktif:', DB_NAME);
+    console.log('ID pengguna:', req.user?.id);
+    console.log('Role pengguna:', JSON.stringify(req.user?.role));
+
     if (req.user?.role !== 'admin') {
-      return dbError(res, 403, 'Forbidden');
+      return dbError(res, 403, 'Akses ditolak. Khusus admin.');
     }
+
     return next();
   });
 }
