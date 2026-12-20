@@ -1410,13 +1410,13 @@ app.get('/api/analytics/dashboard', requireAdmin, async (_req, res) => {
   const availableMenus = await query('SELECT COUNT(*) AS count FROM menus WHERE deleted_at IS NULL AND is_available = 1');
   const totalMenus = await query('SELECT COUNT(*) AS count FROM menus WHERE deleted_at IS NULL');
   const lowStock = await query('SELECT COUNT(*) AS count FROM ingredients WHERE deleted_at IS NULL AND stock <= minimum_stock');
-  const hourlyRows = await query(
-    `SELECT LPAD(HOUR(created_at), 2, '0') AS hour, COUNT(*) AS orders, SUM(total) AS revenue
-     FROM orders
-     WHERE DATE(created_at) = CURDATE()
-     GROUP BY HOUR(created_at)
-     ORDER BY HOUR(created_at) ASC`,
-  );
+ const hourlyRows = await query(
+  `SELECT LPAD(HOUR(created_at), 2, '0') AS hour, COUNT(*) AS orders, SUM(total) AS revenue
+   FROM orders
+   WHERE DATE(created_at) = CURDATE()
+   GROUP BY LPAD(HOUR(created_at), 2, '0')
+   ORDER BY hour ASC`,
+);
   const topSelling = await query(
     `SELECT oi.menu_id AS menuId,
             oi.menu_name_snapshot AS name,
