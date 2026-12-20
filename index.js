@@ -658,25 +658,50 @@ app.get('/.well-known/appspecific/com.chrome.devtools.json', (_req, res) => {
 
 app.post('/api/auth/login', async (req, res) => {
   const { email, password } = req.body || {};
+
+  // Validasi input
   if (!email || !password) {
-    return dbError(res, 400, 'Email and password are required');
+    return dbError(res, 400, 'Email dan kata sandi wajib diisi');
   }
 
-  const user = await queryOne('SELECT id, name, email, role, password_hash AS passwordHash FROM users WHERE email = ?', [email]);
+  // Mencari akun berdasarkan email
+  const user = await queryOne(
+    'SELECT id, name, email, role, password_hash AS passwordHash FROM users WHERE email = ?',
+    [String(email).trim().toLowerCase()]
+  );
+
   if (!user) {
-    return dbError(res, 401, 'Invalid login');
+    return dbError(res, 401, 'Email atau kata sandi salah');
   }
 
-  const ok = await bcrypt.compare(String(password), user.passwordHash);
+  // Memvalidasi kata sandi
+  const ok = await bcrypt.compare(
+    String(password),
+    user.passwordHash
+  );
+
   if (!ok) {
-    return dbError(res, 401, 'Invalid login');
+    return dbError(res, 401, 'Email atau kata sandi salah');
   }
 
-  const token = jwt.sign({ userId: user.id, role: user.role }, JWT_SECRET, { expiresIn: '7d' });
+  // Membuat token autentikasi
+  const token = jwt.sign(
+    { userId: user.id, role: user.role },
+    JWT_SECRET,
+    { expiresIn: '7d' }
+  );
+
+  // Mengembalikan respons login berhasil
   return res.json({
     success: true,
+    message: 'Login berhasil',
     token,
-    user: { id: user.id, name: user.name, email: user.email, role: user.role },
+    user: {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+    },
   });
 });
 
