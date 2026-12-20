@@ -306,8 +306,24 @@ CREATE TABLE `promos` (
 -- Dumping data for table `promos`
 --
 
-INSERT INTO `promos` (`id`, `label`, `title`, `subtitle`, `image_url`, `video_url`, `media_type`, `image_public_id`, `is_active`, `theme`, `created_at`, `updated_at`) VALUES
-(2, 'Combo Artisan Hemat', 'Kopi Aren + Butter Croissant', 'Hemat Rp 10.000 (Hanya Rp 38.000)', '', 'https://res.cloudinary.com/dk11emoid/video/upload/v1788660382/cafeorder/promos/eda7hpefh2umdjqrzkns.mp4', 'video', 'cafeorder/promos/eda7hpefh2umdjqrzkns', 1, 'light', '2026-08-17 15:26:43', '2026-09-06 02:06:32');
+INSERT INTO `promos`
+(`id`, `label`, `title`, `subtitle`, `image_url`,
+ `video_url`, `media_type`, `image_public_id`,
+ `is_active`, `theme`)
+VALUES
+(1, 'Special Coffee Hour',
+'Diskon 20% Minuman Es Kopi Susu',
+'Setiap hari jam 14:00 - 17:00 WIB',
+'', NULL, 'image', '', 1, 'dark'),
+
+(2, 'Combo Artisan Hemat',
+'Kopi Aren + Butter Croissant',
+'Hemat Rp 10.000 (Hanya Rp 38.000)',
+'',
+'https://res.cloudinary.com/dk11emoid/video/upload/v1788660382/cafeorder/promos/eda7hpefh2umdjqrzkns.mp4',
+'video',
+'cafeorder/promos/eda7hpefh2umdjqrzkns',
+1, 'light');
 
 -- --------------------------------------------------------
 
